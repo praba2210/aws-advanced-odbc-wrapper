@@ -735,3 +735,23 @@ TEST_F(ErrorHandlingTest, DiagRec_NoRecordTerminatesAFourByteMessage) {
     EXPECT_EQ(0u, message[0]);
 }
 #endif
+
+// SQLGetCursorName for a statement without a base statement: the wrapper's own name, whose length counts characters. A
+// cut name is a terminated prefix inside BufferLength characters, with a 01004 record.
+TEST_F(ErrorHandlingTest, GetCursorName_CutWrapperNameHasA01004Record) {
+    stmt_->cursor_name = "MYCURSOR";
+    std::vector<SQLTCHAR> buf(32, GUARD);
+    SQLSMALLINT length = 0;
+
+    EXPECT_EQ(SQL_SUCCESS_WITH_INFO, RDS_SQLGetCursorName(stmt_, buf.data(), 5, &length));
+    for (size_t i = 0; i < 4; i++) {
+        EXPECT_EQ(static_cast<SQLTCHAR>("MYCU"[i]), buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(0, buf[4]);
+    for (size_t i = 5; i < buf.size(); i++) {
+        EXPECT_EQ(GUARD, buf[i]) << "at " << i;
+    }
+    EXPECT_EQ(8, length);
+    ASSERT_TRUE(stmt_->err);
+    EXPECT_EQ("01004", stmt_->err->sqlstate);
+}

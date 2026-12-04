@@ -206,4 +206,11 @@ TEST_F(RdsStringsTest, ConvertUserAppToUTF8_4Byte_ZeroLength_Empty) {
     EXPECT_EQ("", ConvertUserAppToUTF8(true, in, 0));
 }
 
+// A 4-byte base driver gets all the code points a 4-byte app's length counts, also outside the BMP.
+TEST_F(RdsStringsTest, ConvertUserAppInputToBaseDriver_4ByteAppAndDriver_KeepsTextOutsideTheBmp) {
+    char32_t in[] = {U'\U0001F600', U'\U0001F600', U'a', 0};
+    std::vector<SQLTCHAR> out = ConvertUserAppInputToBaseDriver(true, true, reinterpret_cast<SQLTCHAR*>(in), 2);
+    EXPECT_EQ("\xF0\x9F\x98\x80\xF0\x9F\x98\x80", Convert4ByteSqlWChar(out.data(), SQL_NTS));
+}
+
 #endif // UNICODE

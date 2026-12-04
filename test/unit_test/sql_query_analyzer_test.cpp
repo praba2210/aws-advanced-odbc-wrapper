@@ -107,6 +107,24 @@ TEST_F(SqlQueryAnalyzerTest, IsStatementSettingAutoCommit) {
     EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("SELECT 1234"));
 }
 
+// Only a statement that starts with SET AUTOCOMMIT, after any comments, sets autocommit: not the words elsewhere in it.
+TEST_F(SqlQueryAnalyzerTest, IsStatementSettingAutoCommit_OnlyASetAutoCommitStatement) {
+    EXPECT_TRUE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("-- note\nset autocommit = 0"));
+    EXPECT_TRUE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("/* a\nnote */ set autocommit = 0"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("SELECT 1 -- set autocommit"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("SET autocommit_mode = 1"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("UPDATE t SET autocommit_mode = 'x'"));
+    EXPECT_FALSE(SqlQueryAnalyzer::IsStatementSettingAutoCommit("UPDATE t SET a = 1 WHERE note = 'reset autocommit'"));
+}
+
+// The value is one word, quoted or not: 1, ON or TRUE is on; any other word, such as CONTENT, is off.
+TEST_F(SqlQueryAnalyzerTest, GetAutoCommitValueFromSqlStatement_ReadsOneWord) {
+    EXPECT_FALSE(SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = content"));
+    EXPECT_TRUE(SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = 'on'"));
+    EXPECT_TRUE(SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit = 1, sql_mode = ''"));
+    EXPECT_TRUE(SqlQueryAnalyzer::GetAutoCommitValueFromSqlStatement("set autocommit := 1"));
+}
+
 TEST_F(SqlQueryAnalyzerTest, DoesSetReadOnlyMysql) {
     std::shared_ptr<Dialect> dialect = std::make_shared<DialectAuroraMySql>();
     EXPECT_EQ(SqlQueryAnalyzer::DoesSetReadOnly(" select 1 ", dialect), std::nullopt);

@@ -204,10 +204,15 @@ SQLRETURN DefaultPlugin::Execute(
         // Cursor Name
         const std::string cursor_name = stmt->cursor_name;
 #if UNICODE
+        // A 4-byte base driver reads 4-byte characters up to a 4-byte terminator
+        const bool base_4_byte = this->odbc_helper_->GetUse4BytesBaseDriver();
+        const std::wstring cursor_name_wide = base_4_byte ? ConvertUTF8ToWString(cursor_name) : std::wstring();
         const std::vector<uint16_t> cursor_name_vector = ConvertUTF8ToUTF16(cursor_name);
-        SQLTCHAR* cursor_name_sqltchar = const_cast<SQLTCHAR *>(reinterpret_cast<const SQLTCHAR *>(cursor_name_vector.data()));
+        SQLTCHAR* cursor_name_sqltchar = base_4_byte
+            ? const_cast<SQLTCHAR *>(reinterpret_cast<const SQLTCHAR *>(cursor_name_wide.c_str()))
+            : const_cast<SQLTCHAR *>(reinterpret_cast<const SQLTCHAR *>(cursor_name_vector.data()));
         res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetCursorName>(env->driver_lib_loader, RdsFuncNames::SetCursorName,
-            stmt->wrapped_stmt, cursor_name_sqltchar, cursor_name.length()
+            stmt->wrapped_stmt, cursor_name_sqltchar, SQL_NTS
         );
 #else
         res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetCursorName>(env->driver_lib_loader, RdsFuncNames::SetCursorName,

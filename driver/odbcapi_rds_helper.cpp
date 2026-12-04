@@ -1430,6 +1430,12 @@ SQLRETURN RDS_SQLGetCursorName(
     const std::lock_guard<std::recursive_mutex> lock_guard(stmt->lock);
     ClearError(stmt);
 
+    // BufferLength counts characters and can't be negative (HY090, as the driver manager checks). Nothing is written.
+    if (BufferLength < 0) {
+        stmt->err = std::make_unique<ErrInfo>("SQLGetCursorName - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
+    }
+
     if (stmt->wrapped_stmt) {
 #if UNICODE
         const auto odbc_helper = dbc->plugin_service->GetOdbcHelper();
@@ -1864,7 +1870,10 @@ SQLRETURN RDS_SQLGetDiagField(
             }
 
             // Pass info back to caller
-            if (char_value) {
+            if (BufferLength < 0 && OdbcHelper::IsStringDiagField(DiagIdentifier)) {
+                // A string field needs a BufferLength of 0 or more; nothing is written.
+                ret = SQL_ERROR;
+            } else if (char_value) {
                 len = char_value->size();
                 if (DiagInfoPtr) {
                     const size_t capacity = static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR);
@@ -1909,6 +1918,12 @@ SQLRETURN RDS_SQLGetDiagRec(
     SQLRETURN ret = SQL_ERROR;
     std::optional<ErrInfo> err;
     bool has_underlying_data = false;
+
+    // BufferLength counts characters and can't be negative: an error, with nothing written and no record (SQLGetDiagRec
+    // posts none about itself). unixODBC passes the request for a driver's record through without checking it.
+    if (BufferLength < 0) {
+        return RDS_GetEnvFromHandle(HandleType, Handle) ? SQL_ERROR : SQL_INVALID_HANDLE;
+    }
 
 #if UNICODE
     env = RDS_GetEnvFromHandle(HandleType, Handle);
@@ -2167,6 +2182,15 @@ SQLRETURN RDS_SQLGetInfo(
 
     if (dbc == nullptr) {
         return SQL_INVALID_HANDLE;
+    }
+
+    // BufferLength can't be negative, for any info type (HY090): driver managers reject it, but the base driver
+    // doesn't check it. Nothing is written.
+    if (BufferLength < 0) {
+        const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+        ClearError(dbc);
+        dbc->err = std::make_unique<ErrInfo>("SQLGetInfo - BufferLength is less than 0", ERR_INVALID_STRING_OR_BUFFER_LENGTH);
+        return SQL_ERROR;
     }
 
     // Naming and version for Wrapper

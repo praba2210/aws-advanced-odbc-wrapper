@@ -2226,6 +2226,7 @@ SQLRETURN RDS_SQLGetInfo(
             case SQL_ASYNC_DBC_FUNCTIONS:
             case SQL_ASYNC_NOTIFICATION:
                 value = 1; // "Supported"
+                len = sizeof(SQLUINTEGER);  // Both are SQLUINTEGERs
                 break;
             // TODO - Add other cases as needed
             default:
@@ -2237,26 +2238,41 @@ SQLRETURN RDS_SQLGetInfo(
         }
     }
     ret = SQL_SUCCESS;
+    // The wrapper answers this call itself: its record, a 01004 below or none, replaces any earlier one.
+    const std::lock_guard<std::recursive_mutex> lock_guard(dbc->lock);
+    ClearError(dbc);
 
-    // Pass info back to caller
+    // Pass info back to caller. BufferLength and *StringLengthPtr count bytes of the caller's characters.
     if (char_value) {
-        len = strlen(char_value);
-        if (InfoValuePtr) {
 #ifdef UNICODE
-            const SQLLEN written = CopyUTF8ToUTF16Buffer(reinterpret_cast<uint16_t*>(InfoValuePtr), static_cast<size_t>(BufferLength), char_value);
-            if (dbc->plugin_service) {
-                dbc->plugin_service->GetOdbcHelper()->ConvertWrapperOutputToTarget(
-                    static_cast<SQLTCHAR*>(InfoValuePtr), written, static_cast<size_t>(BufferLength));
-            }
+        // A W caller reads SQLWCHARs, 4 bytes each for a 4-byte SQLWCHAR app, before a connect too.
+        const bool user_4_byte = dbc->env != nullptr && dbc->env->use_4_bytes_user_app.load();
+        const SQLULEN char_bytes = user_4_byte ? 2 * sizeof(SQLTCHAR) : sizeof(SQLTCHAR);
 #else
-            snprintf(static_cast<char*>(InfoValuePtr), static_cast<size_t>(BufferLength) / sizeof(SQLTCHAR), "%s", char_value);
+        const SQLULEN char_bytes = sizeof(SQLTCHAR);
 #endif
-            if (len >= BufferLength) {
+        // The room in whole characters of the app, the terminator's included: bytes past the last whole character
+        // are unused.
+        const size_t buf_chars = InfoValuePtr && BufferLength > 0 ? static_cast<size_t>(BufferLength) / char_bytes : 0;
+#ifdef UNICODE
+        len = CopyUTF8ToAppChars(char_value, InfoValuePtr, buf_chars, user_4_byte);
+#else
+        len = strlen(char_value);
+#endif
+        const SQLULEN byte_len = len * char_bytes;
+        if (InfoValuePtr) {
+#ifndef UNICODE
+            snprintf(static_cast<char*>(InfoValuePtr), buf_chars, "%s", char_value);
+#endif
+            if (len >= buf_chars) {
+                const std::string message = "SQLGetInfo - The value was truncated: the buffer needs "
+                    + std::to_string(byte_len + char_bytes) + " bytes";
+                dbc->err = std::make_unique<ErrInfo>(message.c_str(), WARN_STRING_DATA_RIGHT_TRUNCATED);
                 ret = SQL_SUCCESS_WITH_INFO;
             }
         }
         if (StringLengthPtr) {
-            *StringLengthPtr = static_cast<SQLSMALLINT>(len * sizeof(SQLTCHAR));
+            *StringLengthPtr = static_cast<SQLSMALLINT>(byte_len);
         }
     } else {
         if (InfoValuePtr) {
@@ -2266,6 +2282,9 @@ SQLRETURN RDS_SQLGetInfo(
             else if (len == sizeof(SQLINTEGER)) {
                 *(static_cast<SQLUINTEGER*>(InfoValuePtr)) = static_cast<SQLUINTEGER>(value);
             }
+        }
+        if (StringLengthPtr) {
+            *StringLengthPtr = static_cast<SQLSMALLINT>(len);
         }
     }
 

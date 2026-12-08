@@ -176,6 +176,9 @@ struct STMT {
     DESC* app_param_desc = SQL_NULL_HANDLE;
     DESC* imp_row_desc = SQL_NULL_HANDLE;
     DESC* imp_param_desc = SQL_NULL_HANDLE;
+    // The ARD and APD set with SQLSetStmtAttr; nullptr while the implicit ones are used.
+    DESC* explicit_row_desc = nullptr;
+    DESC* explicit_param_desc = nullptr;
 
     // TODO - May need to change SQLPOINTER to an actual object
     std::map<SQLINTEGER, std::pair<SQLPOINTER, SQLINTEGER>> attr_map;  // Key, <Value, Length>
@@ -197,6 +200,8 @@ struct DESC {
     std::recursive_mutex lock;
     // TODO - What to put here
     DBC* dbc;
+    // The statement that owns this implicit descriptor; nullptr for one from SQLAllocHandle.
+    STMT* stmt = nullptr;
     SQLHDESC wrapped_desc = SQL_NULL_HDESC;
     std::unique_ptr<ErrInfo> err;
     char sql_error_called = 0;

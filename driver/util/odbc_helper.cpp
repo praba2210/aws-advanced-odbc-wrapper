@@ -46,20 +46,7 @@ void OdbcHelper::Disconnect(DBC* dbc) {
             }
         }
         // and underlying descriptors
-        const std::list<DESC*> desc_list = dbc->desc_list;
-        for (DESC* desc : desc_list) {
-            const std::lock_guard<std::recursive_mutex> desc_lock(desc->lock);
-            try {
-                if (desc->wrapped_desc) {
-                    RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(this->lib_loader_, RdsFuncNames::FreeHandle,
-                        SQL_HANDLE_DESC, desc->wrapped_desc
-                    );
-                    desc->wrapped_desc = SQL_NULL_HDESC;
-                }
-            } catch (const std::exception& ex) {
-                LOG(ERROR) << "Exception while cleaning up descriptors for disconnects: " << ex.what();
-            }
-        }
+        FreeWrappedDescs(this->lib_loader_, dbc);
         if (dbc->wrapped_dbc) {
             try {
                 RdsLibLoader::CallFunctionChecked<RDS_FP_SQLDisconnect>(this->lib_loader_, RdsFuncNames::Disconnect,
@@ -73,6 +60,23 @@ void OdbcHelper::Disconnect(DBC* dbc) {
     }
 }
 
+void OdbcHelper::FreeWrappedDescs(const std::shared_ptr<RdsLibLoader>& lib_loader, DBC* dbc) {
+    const std::list<DESC*> desc_list = dbc->desc_list;
+    for (DESC* desc : desc_list) {
+        const std::lock_guard<std::recursive_mutex> desc_lock(desc->lock);
+        try {
+            if (desc->wrapped_desc) {
+                RdsLibLoader::CallFunctionChecked<RDS_FP_SQLFreeHandle>(lib_loader, RdsFuncNames::FreeHandle,
+                    SQL_HANDLE_DESC, desc->wrapped_desc
+                );
+                desc->wrapped_desc = SQL_NULL_HDESC;
+            }
+        } catch (const std::exception& ex) {
+            LOG(ERROR) << "Exception while cleaning up descriptors for disconnects: " << ex.what();
+        }
+    }
+}
+
 void OdbcHelper::InvalidateImplicitDescriptors(STMT* stmt) {
     for (DESC* desc : {stmt->app_row_desc, stmt->app_param_desc, stmt->imp_row_desc, stmt->imp_param_desc}) {
         if (desc) {
@@ -81,6 +85,52 @@ void OdbcHelper::InvalidateImplicitDescriptors(STMT* stmt) {
             desc->wrapped_desc = SQL_NULL_HDESC;
         }
     }
+}
+
+namespace {
+    // Gives an explicit descriptor a base descriptor on its connection's base connection, if it has none (a disconnect
+    // drops them).
+    RdsLibResult AllocWrappedDesc(const std::shared_ptr<RdsLibLoader>& lib_loader, DESC* desc) {
+        const std::lock_guard<std::recursive_mutex> desc_lock(desc->lock);
+        if (desc->wrapped_desc) {
+            return {
+                .fn_load_success = true,
+                .fn_result = SQL_SUCCESS,
+                .fn_name = std::string(RdsFuncNames::AllocHandle),
+            };
+        }
+        if (!desc->dbc->wrapped_dbc) {
+            return {
+                .fn_load_success = true,
+                .fn_result = SQL_ERROR,
+                .fn_name = std::string(RdsFuncNames::AllocHandle),
+            };
+        }
+        SQLHDESC wrapped_desc = SQL_NULL_HDESC;
+        const RdsLibResult res = RdsLibLoader::CallFunctionChecked<RDS_FP_SQLAllocHandle>(lib_loader, RdsFuncNames::AllocHandle,
+            SQL_HANDLE_DESC, desc->dbc->wrapped_dbc, &wrapped_desc
+        );
+        if (SQL_SUCCEEDED(res.fn_result)) {
+            desc->wrapped_desc = wrapped_desc;
+        }
+        return res;
+    }
+}  // namespace
+
+RdsLibResult OdbcHelper::SetWrappedAppDesc(const std::shared_ptr<RdsLibLoader>& lib_loader, STMT* stmt,
+    SQLINTEGER attribute, DESC* desc)
+{
+    SQLHDESC wrapped_desc = SQL_NULL_HDESC;
+    if (desc) {
+        const RdsLibResult alloc_res = AllocWrappedDesc(lib_loader, desc);
+        if (!SQL_SUCCEEDED(alloc_res.fn_result)) {
+            return alloc_res;
+        }
+        wrapped_desc = desc->wrapped_desc;
+    }
+    return RdsLibLoader::CallFunctionChecked<RDS_FP_SQLSetStmtAttr>(lib_loader, RdsFuncNames::SetStmtAttr,
+        stmt->wrapped_stmt, attribute, wrapped_desc, SQL_IS_POINTER
+    );
 }
 
 void OdbcHelper::Disconnect(SQLHDBC* hdbc) {
